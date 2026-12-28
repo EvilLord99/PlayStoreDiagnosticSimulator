@@ -1,3 +1,4 @@
+
 package com.example.playstorediagnosticsimulator
 
 import android.content.Intent
@@ -35,8 +36,7 @@ import java.security.MessageDigest
 
 private const val PACKAGE_NAME = "com.android.vending"
 
-// Configure this only with a fingerprint obtained from a trusted source.
-// Colons and spaces are accepted. Leave empty until verified.
+// Configure only with a trusted reference fingerprint.
 private const val EXPECTED_PLAY_STORE_SHA256 = ""
 
 private val Bg = Color(0xFF0B1020)
@@ -94,133 +94,136 @@ private fun getPackageInfoForInspection(
 @Suppress("DEPRECATION")
 private fun inspectPackage(
     context: android.content.Context
-): PackageStatus = try {
+): PackageStatus {
+    return try {
+        val pm = context.packageManager
+        val info = getPackageInfoForInspection(pm)
 
-    val pm = context.packageManager
-    val info = getPackageInfoForInspection(pm)
+        val setting = pm.getApplicationEnabledSetting(PACKAGE_NAME)
 
-    val setting = pm.getApplicationEnabledSetting(PACKAGE_NAME)
+        val enabled =
+            setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
+            setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER &&
+            setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
 
-    val enabled =
-        setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
-        setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER &&
-        setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+        val label = info.applicationInfo?.let {
+            pm.getApplicationLabel(it).toString()
+        } ?: "Unknown"
 
-    val label = info.applicationInfo?.let {
-        pm.getApplicationLabel(it).toString()
-    } ?: "Unknown"
+        PackageStatus(
+            installed = true,
+            enabled = enabled,
+            version = info.versionName ?: "Unknown",
+            label = label,
+            message = "Package is visible to this app."
+        )
 
-    PackageStatus(
-        installed = true,
-        enabled = enabled,
-        version = info.versionName ?: "Unknown",
-        label = label,
-        message = "Package is visible to this app."
-    )
+    } catch (_: PackageManager.NameNotFoundException) {
 
-} catch (_: PackageManager.NameNotFoundException) {
+        PackageStatus(
+            false, null, null, null,
+            "Package not found or not visible to this app."
+        )
 
-    PackageStatus(
-        false, null, null, null,
-        "Package not found or not visible to this app."
-    )
+    } catch (e: Exception) {
 
-} catch (e: Exception) {
-
-    PackageStatus(
-        false, null, null, null,
-        "Inspection error: ${e.javaClass.simpleName}"
-    )
+        PackageStatus(
+            false, null, null, null,
+            "Inspection error: ${e.javaClass.simpleName}"
+        )
+    }
 }
 
 @Suppress("DEPRECATION")
 private fun inspectSignature(
     context: android.content.Context
-): SignatureStatus = try {
+): SignatureStatus {
+    return try {
 
-    val pm = context.packageManager
-    val info = getPackageInfoForInspection(pm)
+        val pm = context.packageManager
+        val info = getPackageInfoForInspection(pm)
 
-    val signatures: Array<Signature> =
-        if (Build.VERSION.SDK_INT >= 28) {
+        val signatures: Array<Signature> =
+            if (Build.VERSION.SDK_INT >= 28) {
 
-            val signingInfo = info.signingInfo
-                ?: return SignatureStatus(
-                    null, null,
-                    "Signing information unavailable."
-                )
+                val signingInfo = info.signingInfo
+                    ?: return SignatureStatus(
+                        null, null,
+                        "Signing information unavailable."
+                    )
 
-            if (signingInfo.hasMultipleSigners()) {
-                signingInfo.apkContentsSigners
+                if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+
             } else {
-                signingInfo.signingCertificateHistory
+                info.signatures ?: emptyArray()
             }
+
+        if (signatures.isEmpty()) {
+            return SignatureStatus(
+                null, null,
+                "No signing certificate found."
+            )
+        }
+
+        val fingerprints = signatures.map { signature ->
+
+            MessageDigest.getInstance("SHA-256")
+                .digest(signature.toByteArray())
+                .joinToString(":") {
+                    "%02X".format(it)
+                }
+        }
+
+        val actualFingerprint = fingerprints.joinToString("\n")
+
+        if (EXPECTED_PLAY_STORE_SHA256.isBlank()) {
+
+            SignatureStatus(
+                fingerprint = actualFingerprint,
+                result = null,
+                message = "Reference fingerprint not configured."
+            )
 
         } else {
-            info.signatures ?: emptyArray()
+
+            val expected = EXPECTED_PLAY_STORE_SHA256
+                .replace(":", "")
+                .replace(" ", "")
+                .uppercase()
+
+            val matches = fingerprints.any {
+                it.replace(":", "").uppercase() == expected
+            }
+
+            SignatureStatus(
+                fingerprint = actualFingerprint,
+                result = matches,
+                message = if (matches) {
+                    "Certificate matches trusted reference."
+                } else {
+                    "Certificate does not match trusted reference."
+                }
+            )
         }
 
-    if (signatures.isEmpty()) {
-        return SignatureStatus(
+    } catch (_: PackageManager.NameNotFoundException) {
+
+        SignatureStatus(
             null, null,
-            "No signing certificate found."
+            "Package not found."
         )
-    }
 
-    val fingerprints = signatures.map { signature ->
-
-        MessageDigest.getInstance("SHA-256")
-            .digest(signature.toByteArray())
-            .joinToString(":") {
-                "%02X".format(it)
-            }
-    }
-
-    val actualFingerprint = fingerprints.joinToString("\n")
-
-    if (EXPECTED_PLAY_STORE_SHA256.isBlank()) {
+    } catch (e: Exception) {
 
         SignatureStatus(
-            fingerprint = actualFingerprint,
-            result = null,
-            message = "Reference fingerprint not configured."
-        )
-
-    } else {
-
-        val expected = EXPECTED_PLAY_STORE_SHA256
-            .replace(":", "")
-            .replace(" ", "")
-            .uppercase()
-
-        val matches = fingerprints.any {
-            it.replace(":", "").uppercase() == expected
-        }
-
-        SignatureStatus(
-            fingerprint = actualFingerprint,
-            result = matches,
-            message = if (matches) {
-                "Certificate matches trusted reference."
-            } else {
-                "Certificate does not match trusted reference."
-            }
+            null, null,
+            "Verification error: ${e.javaClass.simpleName}"
         )
     }
-
-} catch (_: PackageManager.NameNotFoundException) {
-
-    SignatureStatus(
-        null, null,
-        "Package not found."
-    )
-
-} catch (e: Exception) {
-
-    SignatureStatus(
-        null, null,
-        "Verification error: ${e.javaClass.simpleName}"
-    )
 }
 
 @Composable
@@ -245,6 +248,7 @@ fun DiagnosticApp() {
     }
 
     val shownFound = demo ?: actual.installed
+    val currentFingerprint = signature.fingerprint
 
     val report = """
         Play Store Diagnostic Simulator
@@ -405,9 +409,7 @@ fun DiagnosticApp() {
                             fontSize = 13.sp
                         )
 
-                        HorizontalDivider(
-                            color = Color(0xFF29344D)
-                        )
+                        HorizontalDivider(color = Color(0xFF29344D))
 
                         Info(
                             "Installed / visible",
@@ -499,7 +501,7 @@ fun DiagnosticApp() {
                             signature.result
                         )
 
-                        if (signature.fingerprint != null) {
+                        if (currentFingerprint != null) {
 
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -517,7 +519,7 @@ fun DiagnosticApp() {
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Text(
-                                        signature.fingerprint,
+                                        currentFingerprint,
                                         color = Muted,
                                         fontSize = 10.sp,
                                         modifier = Modifier.padding(10.dp)
@@ -547,7 +549,6 @@ fun DiagnosticApp() {
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(13.dp)
                         ) {
-
                             Icon(Icons.Default.Security, null)
                             Spacer(Modifier.width(7.dp))
                             Text("Run diagnostics")
@@ -601,7 +602,6 @@ fun DiagnosticApp() {
                         }
 
                         if (demo != null) {
-
                             TextButton(
                                 onClick = { demo = null }
                             ) {
