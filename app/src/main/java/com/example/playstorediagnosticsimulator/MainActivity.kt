@@ -57,7 +57,9 @@ private fun inspectPackage(context: android.content.Context): PackageStatus = tr
     val enabled = setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
         setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER &&
         setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
-    val label = pm.getApplicationLabel(info.applicationInfo).toString()
+    val label = info.applicationInfo?.let {
+    pm.getApplicationLabel(it).toString()
+} ?: "Unknown"
     PackageStatus(true, enabled, info.versionName ?: "Unknown", label, "Package is visible to this app.")
 } catch (_: PackageManager.NameNotFoundException) {
     PackageStatus(false, null, null, null, "Package not found or not visible to this app.")
